@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Phonk Edit Generator</title>
+<meta name="claude:search" content="A phonk edit maker. A starting clip plays with its own sound and animated captions, then explodes into a beat-synced montage with zooms, shakes, glitches and flashes. Use your own song or a built-in beat and save the result as a video.">
+<link href="https://fonts.googleapis.com/css2?family=Pirata+One&family=Inter:wght@400;700&family=Barlow:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(at 0 0,#5b1292,transparent 60%),radial-gradient(at 100% 100%,#00677a,transparent 60%),#140a1f;min-height:100vh;color:#efe7f7;font:500 16px Barlow,sans-serif}
+main{max-width:920px;margin:auto;padding:20px;display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+section,aside{flex:1 1 300px;min-width:0}
+aside{position:sticky;top:env(safe-area-inset-top,0px);text-align:center}
+h1{background:linear-gradient(90deg,#ff2e88,#ffd23f,#2ee6ff);-webkit-background-clip:text;background-clip:text;color:transparent;font:400 48px/1 "Pirata One",serif;margin:0}
+h2{font-size:18px;color:#ffd23f;margin:24px 0 0}
+canvas{max-width:100%;max-height:70vh;border:2px solid #ff2e88;background:#000}
+video{width:100%;max-height:220px;margin-top:8px}
+label{display:block;margin:12px 0}
+input,select,textarea,button{font:inherit;color:inherit;width:100%;margin-top:4px}
+input:not([type=range]):not([type=checkbox]),select,textarea,button{background:#24133a;border:1px solid #6b3fa0;padding:10px}
+input[type=checkbox]{width:auto}
+input[type=range]{accent-color:#ff2e88}
+button{cursor:pointer;font-weight:700}
+#go{background:linear-gradient(90deg,#ff2e88,#ffd23f);color:#140a1f;border:0}
+button:disabled{opacity:.4}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid #fff}
+</style></head><body>
+<main>
+<section>
+<h1>Phonk Edit Generator</h1>
+<h2>1. Starting clip</h2>
+<input type="file" id="intro" accept="video/*,image/*" aria-label="Starting clip">
+<video id="pv" controls playsinline hidden></video>
+<button id="mark" hidden>Drop at this moment</button>
+<label>Drop happens at (seconds into the clip)<input type="number" id="cut" value="5" min="0.5" step="any"></label>
+<h2>2. Captions</h2>
+<label>What’s said, one short phrase per line. Put *stars* around words to make them bold red.<textarea id="words" rows="4" placeholder="you thought it was *over?*&#10;we’re just getting *started*"></textarea></label>
+<button id="tap">Tap to time the lines</button>
+<h2>3. Montage and music</h2>
+<label>Montage clips<input type="file" id="files" accept="video/*,image/*" multiple></label>
+<label>Song (MP3 or WAV; leave empty for the built-in beat)<input type="file" id="song" accept="audio/*"></label>
+<label>Song’s drop (seconds)<input type="number" id="at" value="15" min="0" step="any"></label>
+<label>Tempo: <span id="bv">147</span> BPM<input type="range" id="bpm" min="100" max="180" step="0.05" value="147"></label>
+<label>Music under the starting clip<select id="under"><option value="0.3">Quiet and muffled</option><option value="0">Silent</option></select></label>
+<label>Montage length<select id="len"><option value="16">16 beats</option><option value="32" selected>32 beats</option><option value="64">64 beats</option></select></label>
+<label>Shape<select id="shape"><option>Vertical (Shorts)</option><option>Wide (YouTube)</option></select></label>
+<label><input type="checkbox" id="calm"> Reduce flashing</label>
+</section>
+<aside>
+<canvas id="c" width="720" height="1280" aria-label="Edit preview"></canvas>
+<button id="go">Make my edit</button>
+<button id="stop" disabled>Stop</button>
+<button id="save" hidden>Save video</button>
+<p id="msg" role="status">Contains flashing lights and loud bass.</p>
+</aside>
+</main>
+<script>
+const $=id=>document.getElementById(id),c=$('c'),g=c.getContext('2d');
+const F=document.createElement('canvas'),T=F.cloneNode(),S=F.cloneNode(),U=F.cloneNode(),f=F.getContext('2d'),tx=T.getContext('2d');
+let W,H,intro,voice,song,media=[],ac,raf,rec,blob,recordedUrl=null,taps=[],tapping=false,cur,react=0,prev=0;
+const say=t=>$('msg').textContent=t;
+function size(){[W,H]=$('shape').selectedIndex?[1280,720]:[720,1280];[c,F,T,S,U].forEach(x=>{x.width=W;x.height=H})}
+function load(file){
+  const v=file.type.startsWith('video'),el=document.createElement(v?'video':'img');
+  if(v){el.muted=el.playsInline=true;el.preload='auto'}
+  el.onerror=()=>say('Could not read '+file.name+'. Try MP4, JPG or PNG.');
+  el.src=URL.createObjectURL(file);return el;
+}
+const decode=async file=>{try{return await new OfflineAudioContext(1,1,44100).decodeAudioData(await file.arrayBuffer())}catch{return null}};
+$('files').onchange=e=>{media=[...e.target.files].map(load);say(media.length+' montage clip(s) ready.')};
+$('intro').onchange=async e=>{
+  const file=e.target.files[0],v=!!file&&file.type.startsWith('video'),pv=$('pv');
+  intro=file&&load(file);voice=null;taps=[];pv.hidden=$('mark').hidden=!v;
+  if(!v)return;
+  pv.src=intro.src;pv.onloadedmetadata=()=>{if(isFinite(pv.duration))$('cut').value=pv.duration.toFixed(1)};
+  $('go').disabled=true;say('Reading the clip’s sound…');
+  voice=await decode(file);$('go').disabled=false;
+  say(voice?'Clip ready. Pause it where the drop should hit.':'Couldn’t read this clip’s sound, so it will play silent. An MP4 usually works.');
+};
+$('mark').onclick=()=>{$('cut').value=$('pv').currentTime.toFixed(2);say('Drop set at '+$('cut').value+' s.')};
+$('bpm').oninput=()=>$('bv').textContent=$('bpm').value;
+$('words').oninput=()=>taps=[];
+$('shape').onchange=()=>idle();
+
+const lines=()=>$('words').value.split('\n').map(l=>{const out=[];
+  l.split('*').forEach((seg,i)=>seg.split(/\s+/).forEach((w,j)=>{if(!w)return;
+    if(!j&&out.length&&/^[.,!?;:…'")]+$/.test(w))out.at(-1).w+=w;else out.push({w,red:i%2==1})}));
+  return out}).filter(l=>l.length);
+const endTap=()=>{tapping=false;$('tap').textContent='Tap to time the lines'};
+$('tap').onclick=()=>{
+  const v=$('pv'),L=lines();
+  if(v.hidden||!L.length)return say('Add a starting video and type the lines first.');
+  if(!tapping){tapping=true;taps=[];v.currentTime=0;v.play();$('tap').textContent='TAP when line 1 starts';return}
+  taps.push(v.currentTime);
+  if(taps.length<L.length){$('tap').textContent=`TAP when line ${taps.length+1} starts`;return}
+  v.pause();endTap();say('Captions timed.');
+};
+$('pv').onended=()=>{if(tapping){taps=[];endTap();say('The clip ended before every line was tapped. Try again.')}};
+
+function voiced(buf,dur){
+  const all=[[.1,Math.max(.3,dur-.2)]];
+  if(!buf)return all;
+  const x=buf.getChannelData(0),sr=buf.sampleRate,N=sr/50|0,E=[],a=Math.exp(-6.283*250/sr),b=1-Math.exp(-6.283*3000/sr);
+  let hp=0,lp=0,last=0,sum=0;
+  for(let i=0;i<Math.min(x.length,dur*sr);i++){hp=a*(hp+x[i]-last);last=x[i];lp+=b*(hp-lp);sum+=lp*lp;if(i%N==N-1){E.push(Math.sqrt(sum/N));sum=0}}
+  const th=[...E].sort((p,q)=>p-q)[E.length*.95|0]*.2,out=[];
+  E.forEach((e,i)=>{if(!(e>th))return;const t=i*.02,l=out.at(-1);if(l&&t-l[1]<.18)l[1]=t+.02;else out.push([t,t+.02])});
+  return out.length?out:all;
+}
+function timing(dur){
+  const L=lines();
+  if(taps.length>=L.length)return L.flatMap((l,i)=>{const s=taps[i],step=Math.min(.42,Math.max(.05,((taps[i+1]??dur)-s)/l.length));return l.map((o,j)=>({...o,line:i,t:s+j*step}))});
+  const V=voiced(voice,dur),total=V.reduce((q,[a,b])=>q+b-a,0),all=L.flatMap((l,i)=>l.map(o=>({...o,line:i}))),sum=all.reduce((q,o)=>q+o.w.length+2,0);
+  let acc=0;
+  return all.map(o=>{let left=acc/sum*total,t=V[0][0];acc+=o.w.length+2;
+    for(const[a,b]of V){if(left<b-a){t=a+left;break}left-=b-a}
+    return{...o,t}});
+}
+function analyze(buf){
+  const x=buf.getChannelData(0),N=512,dt=N/buf.sampleRate,k=1-Math.exp(-6.283*150/buf.sampleRate),E=[];
+  let y=0,sum=0;
+  for(let i=0;i<x.length;i++){y+=k*(x[i]-y);sum+=y*y;if(i%N==N-1){E.push(Math.sqrt(sum/N));sum=0}}
+  const on=E.map((e,i)=>Math.max(0,e-(E[i-1]||0))),o=on.map((v,i)=>v+((on[i-1]||0)+(on[i+1]||0))/2);
+  let best={s:-1,bpm:147,ph:0};
+  const scan=(a,b,step)=>{for(let bpm=a;bpm<=b;bpm+=step){const L=60/bpm/dt;
+    for(let ph=0;ph<L;ph++){let s=0,n=0;for(let p=ph;p<o.length-1;p+=L){s+=o[Math.round(p)];n++}
+      if(s/n>best.s)best={s:s/n,bpm,ph}}}};
+  scan(100,180,.25);scan(best.bpm-.25,best.bpm+.25,.02);
+  const L=60/best.bpm/dt,B=[],avg=a=>a.reduce((q,v)=>q+v,0)/(a.length||1);
+  for(let p=best.ph;p+L<=E.length;p+=L)B.push(avg(E.slice(Math.round(p),Math.round(p+L))));
+  let drop=0,top=-1e9;
+  for(let i=4;i<B.length-8;i++){const r=avg(B.slice(i,i+16))-avg(B.slice(Math.max(0,i-8),i));if(r>top){top=r;drop=i}}
+  return{bpm:best.bpm.toFixed(2),at:(best.ph+drop*L)*dt};
+}
+$('song').onchange=async()=>{
+  const file=$('song').files[0];song=null;if(!file)return;
+  $('go').disabled=true;say('Finding the beat…');
+  song=await decode(file);
+  if(song){const r=analyze(song);$('bpm').value=r.bpm;$('bv').textContent=$('bpm').value;$('at').value=r.at.toFixed(2);
+    say(`Found ${$('bpm').value} BPM, drop at ${r.at.toFixed(1)} s.`)}
+  else say('Could not read that song. Try an MP3 or WAV.');
+  $('go').disabled=false;
+};
+
+function noise(){const b=ac.createBuffer(1,ac.sampleRate*1.5,ac.sampleRate);b.getChannelData(0).forEach((_,i,d)=>d[i]=Math.random()*2-1);return b}
+function env(t,vol,len,to){const a=ac.createGain();a.gain.setValueAtTime(.001,t);a.gain.linearRampToValueAtTime(vol,t+.004);a.gain.exponentialRampToValueAtTime(.001,t+len);a.connect(to);return a}
+function osc(type,hz,t,len,to){const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(hz,t);o.connect(to);o.start(t);o.stop(t+len);return o}
+function hiss(buf,t,vol,len,hz,to){const s=ac.createBufferSource(),q=ac.createBiquadFilter();s.buffer=buf;q.type='highpass';q.frequency.value=hz;s.connect(q);q.connect(env(t,vol,len,to));s.start(t);s.stop(t+len)}
+function synth(t0,step,steps,off,out){
+  const drive=ac.createWaveShaper(),nz=noise();drive.curve=Float32Array.from({length:1024},(_,i)=>Math.tanh((i/512-1)*9)*.8);drive.connect(out);
+  const riffs=[[0,0,7,5,3,5,0,-2],[0,3,5,7,10,7,5,3],[7,7,5,3,7,5,0,0]],r=riffs[Math.random()*3|0],hits=[0,2,3,6,8,10,11,14];
+  for(let i=0;i<steps;i++){
+    const t=t0+i*step,j=i-off,s=(j%16+16)%16,k=hits.indexOf(s);
+    if(k>=0){const q=ac.createBiquadFilter(),n=2**(r[k]/12);q.type='bandpass';q.frequency.value=1400;q.connect(env(t,.4,.24,out));osc('square',698*n,t,.24,q);osc('square',1047*n,t,.24,q)}
+    if([0,3,6,10,12].includes(s))osc('sine',190,t,.34,env(t,1,.34,drive)).frequency.exponentialRampToValueAtTime(43.65,t+.07);
+    if(s==4||s==12)hiss(nz,t,.6,.16,1800,out);
+    hiss(nz,t,s%4==2?.22:.08,s%4==2?.09:.03,8000,out);
+  }
+}
+function impact(t,out){
+  const nz=noise(),len=Math.min(1.2,t-ac.currentTime),s=ac.createBufferSource(),q=ac.createBiquadFilter(),a=ac.createGain();
+  s.buffer=nz;q.type='bandpass';q.frequency.setValueAtTime(300,t-len);q.frequency.exponentialRampToValueAtTime(6000,t);
+  a.gain.setValueAtTime(.001,t-len);a.gain.exponentialRampToValueAtTime(.6,t-.04);a.gain.linearRampToValueAtTime(0,t);
+  s.connect(q);q.connect(a);a.connect(out);s.start(t-len);s.stop(t);
+  osc('sine',120,t,1,env(t,1,1,out)).frequency.exponentialRampToValueAtTime(30,t+.6);
+  hiss(nz,t,.5,1.2,3000,out);
+}
+
+function cover(ctx,m){
+  const w=m.videoWidth||m.naturalWidth,h=m.videoHeight||m.naturalHeight;
+  if(!w||m.seeking||m.readyState<2)return;
+  const k=Math.max(W/w,H/h);ctx.drawImage(m,(W-w*k)/2,(H-h*k)/2,w*k,h*k);
+}
+function demo(b){f.fillStyle='#000';f.fillRect(0,0,W,H);for(let i=14;i>0;i--){f.fillStyle=`hsl(${i*36+b*90},100%,${i%2?55:22}%)`;f.beginPath();f.arc(W/2,H/2,i*55,0,7);f.fill()}}
+function put(src,z=1,r=0,dx=0,dy=0,a=1){g.save();g.globalAlpha=a;g.translate(W/2+dx,H/2+dy);g.rotate(r);g.scale(z,z);g.drawImage(src,-W/2,-H/2);g.restore()}
+function wash(style,mode='source-over'){g.globalCompositeOperation=mode;g.fillStyle=style;g.fillRect(0,0,W,H);g.globalCompositeOperation='source-over'}
+function lg(a,b){const v=g.createLinearGradient(0,0,W,H);v.addColorStop(0,a);v.addColorStop(1,b);return v}
+function vignette(){const v=g.createRadialGradient(W/2,H/2,Math.min(W,H)*.35,W/2,H/2,Math.max(W,H)*.7);v.addColorStop(0,'rgba(0,0,0,0)');v.addColorStop(1,'rgba(0,0,0,.65)');wash(v)}
+const grades=[()=>wash(lg('#ff00a8','#00e5ff'),'overlay'),
+  ()=>{wash('#ff2848','multiply');wash('rgba(90,0,20,.45)','screen')},
+  ()=>wash(lg('#7b2dff','#ffb300'),'overlay'),
+  ()=>{wash('#000','saturation');wash('rgba(255,255,255,.35)','overlay')}];
+function rgb(d){
+  U.getContext('2d').drawImage(c,0,0);wash('#000');
+  for(const[col,x]of[['#f00',-d],['#0f0',0],['#00f',d]]){
+    tx.globalCompositeOperation='source-over';tx.drawImage(U,0,0);tx.globalCompositeOperation='multiply';tx.fillStyle=col;tx.fillRect(0,0,W,H);
+    g.globalCompositeOperation='lighter';g.drawImage(T,x,0)}
+  g.globalCompositeOperation='source-over';
+}
+function cards(dur){
+  const words=timing(dur);
+  return lines().map((l,i)=>{const mine=words.filter(w=>w.line==i);return{l,start:Math.max(0,mine[0].t-.15),last:mine.at(-1).t}})
+    .map((o,i,a)=>({...o,end:Math.min(a[i+1]?.start??dur,o.last+1.8,dur)}));
+}
+function captions(t,list){
+  const card=list.find(o=>t>=o.start&&t<o.end);if(!card)return;
+  const age=t-card.start,fade=Math.min(.55,(card.end-card.start)/3),size=W*(W>H?.052:.062),track=size*Math.min(.34,.2+.035*age);
+  const font=red=>`${red?700:400} ${size}px Inter,sans-serif`;
+  const rows=[[]];let used=0;
+  for(const o of card.l){
+    g.font=font(o.red);
+    const chars=[...o.w.toUpperCase()+' '].map(ch=>({ch,red:o.red,w:g.measureText(ch).width})),wide=chars.reduce((q,k)=>q+k.w+size*.34,0);
+    if(used&&used+wide>W*.9){rows.push([]);used=0}
+    rows.at(-1).push(...chars);used+=wide;
+  }
+  g.save();g.globalAlpha=Math.max(0,Math.min(1,age/fade,(card.end-t)/fade));
+  g.textAlign='left';g.textBaseline='middle';g.shadowColor='rgba(0,0,0,.7)';g.shadowBlur=size*.2;
+  rows.forEach((row,r)=>{
+    row.pop();
+    let x=W/2-row.reduce((q,k)=>q+k.w+track,-track)/2;
+    for(const k of row){g.font=font(k.red);g.fillStyle=k.red?'#ff1a1a':'#fff';g.fillText(k.ch,x,H/2+(r-(rows.length-1)/2)*size*1.45);x+=k.w+track}
+  });
+  g.restore();
+}
+function introFrame(t,dur,words){
+  if(intro){
+    if(intro.play&&t<intro.duration){if(intro.paused)intro.play().catch(()=>{});if(Math.abs(intro.currentTime-t)>.3&&!intro.seeking)intro.currentTime=t}
+    cover(f,intro)}
+  else demo(t*.3);
+  const left=dur-t,build=Math.max(0,1-left/1.2),sh=30*build*build;
+  wash('#000');put(F,1.03+.06*t/dur+.3*build**3,0,(Math.random()-.5)*sh,(Math.random()-.5)*sh);
+  wash(lg('rgba(255,170,90,.3)','rgba(40,90,160,.35)'),'soft-light');vignette();
+  wash(`rgba(0,0,0,${.35*build})`);
+  const bar=H*(.05+.06*build);g.fillStyle='#000';g.fillRect(0,0,W,bar);g.fillRect(0,H-bar,W,bar);
+  captions(t,words);
+  if(left<.1&&!$('calm').checked)wash('#fff','difference');
+  S.getContext('2d').drawImage(c,0,0);
+}
+function plan(n){
+  const pat=[1,1,1,.5,.5,1,1,.5,.5,.5,.5],out=[];
+  for(let b=0,i=0;b<n;i++){const len=Math.min(pat[i%pat.length],n-b);out.push({b,len,m:media.length?media[i%media.length]:intro,fx:i%7,pos:Math.random()});b+=len}
+  return out;
+}
+function seek(s){if(s?.m?.play&&isFinite(s.m.duration))s.m.currentTime=s.pos*Math.max(0,s.m.duration-1.5)}
+function enter(s,next){
+  [intro,...media].forEach(x=>x!==s.m&&x?.pause?.());
+  if(s.m?.play){s.m.loop=true;if(!s.ready)seek(s);s.m.play().catch(()=>{})}
+  if(next&&next.m!==s.m){seek(next);next.ready=true}
+}
+function explode(q){
+  const nx=6,ny=10,w=W/nx,h=H/ny,e=1-(1-q)**3;
+  for(let x=0;x<nx;x++)for(let y=0;y<ny;y++){
+    const r=((x*7+y*13)%11)/11,cx=(x+.5)*w-W/2,cy=(y+.5)*h-H/2,z=1+e*r*1.6;
+    g.save();g.globalAlpha=1-q;g.translate(W/2+cx*(1+e*3.5),H/2+cy*(1+e*3.5)+H*.15*q*q);g.rotate((r-.5)*7*e);g.scale(z,z);
+    g.drawImage(S,x*w,y*h,w,h,-w/2,-h/2,w,h);g.restore()}
+  g.strokeStyle=`rgba(255,255,255,${1-q})`;g.lineWidth=70*(1-q)+2;g.beginPath();g.arc(W/2,H/2,e*Math.max(W,H)*.75,0,7);g.stroke();
+}
+function montage(t,spb,shots){
+  const b=t/spb;let i=0;while(i<shots.length-1&&b>=shots[i+1].b)i++;
+  const s=shots[i],p=(b-s.b)/s.len,calm=$('calm').checked;
+  if(s!==cur){cur=s;enter(s,shots[i+1])}
+  if(s.m?.play){const rate=p<.35?2.5:.6;if(s.m.playbackRate!=rate)s.m.playbackRate=rate}
+  if(s.m)cover(f,s.m);else demo(b);
+  const e=Math.exp(-p*5),k=Math.exp(-(b%1)*7)+react*.5+(b<1?1-b:0),dir=i%2?1:-1;
+  let z=1.08+.12*k,r=0,dx=(Math.random()-.5)*60*k,dy=(Math.random()-.5)*60*k;
+  if(s.fx==0)z+=.6*e;
+  if(s.fx==1){r=dir*.6*e;z+=.8*e}
+  if(s.fx==2){dx+=dir*W*.7*e*e;z+=.15}
+  if(s.fx==3){dx*=3;dy*=3;z+=.2}
+  if(s.fx==5)z=1.1+.45*p*p+.12*k;
+  wash('#000');
+  if(s.fx==6)for(let j=0;j<3;j++){g.save();g.beginPath();g.rect(0,j*H/3,W,H/3);g.clip();put(F,z,0,dx+(j%2?1:-1)*W*e*e,dy);g.restore()}
+  else put(F,z,r,dx,dy);
+  if(s.fx==4){g.save();g.translate(W,0);g.scale(-1,1);g.drawImage(c,0,0,W/2,H,0,0,W/2,H);g.restore()}
+  if((s.fx==1||s.fx==2)&&e>.05)for(let j=1;j<4;j++)put(F,z+.04*j,r*(1+.2*j),dx*(1+.25*j),dy,.22);
+  if(s.fx==5)for(let j=1;j<5;j++)put(F,z*(1+.07*j*k),0,dx,dy,.18);
+  grades[(s.b/8|0)%4]();
+  const split=45*e+25*react;if(split>4)rgb(split);
+  if(s.fx%3==0&&p<.25)for(let j=0;j<8;j++){const y=Math.random()*H*.95;g.drawImage(c,0,y,W,H*.035,(Math.random()-.5)*W*.25,y,W,H*.035)}
+  vignette();
+  if(!calm&&s.fx==3&&p<.15)wash('#fff','difference');
+  if(!calm&&s.b%1==0)wash(`rgba(255,255,255,${.6*Math.exp(-p*s.len*16)})`);
+  if(b<1.5){explode(b/1.5);if(!calm)wash(`rgba(255,255,255,${Math.exp(-b*9)})`)}
+  const left=shots.at(-1).b+shots.at(-1).len-b;if(left<1)wash(`rgba(0,0,0,${1-left})`);
+}
+function stop(){
+  cancelAnimationFrame(raf);
+  if(rec&&rec.state!='inactive')rec.stop();
+  [intro,...media].forEach(x=>x?.pause?.());
+  ac?.close();ac=null;$('go').disabled=false;$('stop').disabled=true;
+}
+$('stop').onclick=stop;
+$('go').onclick=async()=>{
+  $('go').disabled=true;$('save').hidden=true;$('pv').pause();endTap();size();cur=null;react=prev=0;
+  ac=new AudioContext();await ac.resume();
+  await Promise.all([document.fonts.load('400 80px Inter'),document.fonts.load('700 80px Inter')]).catch(()=>{});
+  const cut=Math.max(.5,+$('cut').value||5),spb=60/$('bpm').value,n=+$('len').value,words=cards(cut),shots=plan(n);
+  if(intro?.play){intro.loop=false;intro.pause();intro.currentTime=0}
+  if(shots[0].m!==intro){seek(shots[0]);shots[0].ready=true}
+  const out=ac.createMediaStreamDestination(),master=ac.createDynamicsCompressor(),music=ac.createGain(),lp=ac.createBiquadFilter(),an=ac.createAnalyser();
+  master.connect(out);master.connect(ac.destination);an.fftSize=1024;an.smoothingTimeConstant=.3;
+  music.connect(lp);lp.connect(an);an.connect(master);
+  const t0=ac.currentTime+.3,tDrop=t0+cut,tEnd=tDrop+n*spb;
+  music.gain.setValueAtTime(+$('under').value,ac.currentTime);music.gain.setValueAtTime(1,tDrop);
+  lp.frequency.setValueAtTime(450,ac.currentTime);lp.frequency.setValueAtTime(20000,tDrop);
+  if(song){const src=ac.createBufferSource(),from=$('at').value-cut;src.buffer=song;src.connect(music);src.start(t0+Math.max(0,-from),Math.max(0,from));src.stop(tEnd)}
+  else{const m=Math.floor(cut/spb);synth(tDrop-m*spb,spb/4,(m+n)*4,m*4,music)}
+  if(voice){const src=ac.createBufferSource(),v=ac.createGain();src.buffer=voice;v.gain.value=1.3;src.connect(v);v.connect(master);src.start(t0);src.stop(tDrop)}
+  impact(tDrop,master);
+  rec=null;
+  if(window.MediaRecorder&&c.captureStream){
+    const stream=new MediaStream([...c.captureStream(30).getTracks(),...out.stream.getTracks()]);
+    const type=['video/mp4;codecs=h264,aac','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+    if(type){
+      const parts=[];
+      try{rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6});}
+      catch{rec=new MediaRecorder(stream);}
+      rec.ondataavailable=e=>{if(e.data&&e.data.size)parts.push(e.data)};
+      rec.onerror=()=>say('Recording failed in this browser. Try a different browser or a shorter edit.');
+      rec.onstop=()=>{
+        blob=new Blob(parts,{type:rec.mimeType||type.split(';')[0]});
+        if(recordedUrl)URL.revokeObjectURL(recordedUrl);
+        recordedUrl=URL.createObjectURL(blob);
+        $('save').hidden=!blob.size;
+        say(blob.size?'Edit ready! Tap “Save video” to download it.':'The recording was empty. Please try again.');
+        stream.getTracks().forEach(track=>track.stop());
+      };
+      rec.start(1000);
+    }else{say('This browser does not support video recording. Try Chrome or desktop Safari.');}
+  }
+  say('Playing and recording. Keep this tab open.');$('stop').disabled=false;
+  c.scrollIntoView({block:'nearest',behavior:'smooth'});
+  const bins=new Uint8Array(an.frequencyBinCount);
+  const loop=()=>{
+    const t=ac.currentTime-t0;if(t>=cut+n*spb)return stop();
+    an.getByteFrequencyData(bins);const bass=(bins[1]+bins[2]+bins[3]+bins[4])/4;
+    react=Math.max(react*.85,Math.min(1,Math.max(0,bass-prev)/30));prev=bass;
+    if(t<cut)introFrame(Math.max(0,t),cut,words);else montage(t-cut,spb,shots);
+    raf=requestAnimationFrame(loop)};
+  loop();
+};
+$('save').onclick=()=>{
+  if(!blob||!recordedUrl)return say('Make an edit first.');
+  const ext=blob.type.includes('mp4')?'mp4':'webm';
+  const a=document.createElement('a');a.href=recordedUrl;a.download='phonk-edit.'+ext;
+  a.style.display='none';document.body.appendChild(a);a.click();a.remove();
+  say('Download started. If your browser previews the video instead, use its Share or Save to Files option.');
+};
+function idle(){size();demo(0);g.drawImage(F,0,0)}
+idle();
+</script></body></html>
